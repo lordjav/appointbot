@@ -1,0 +1,65 @@
+[project]
+name = "appointbot"
+version = "1.0.0"
+description = "Multilingual WhatsApp appointment-booking bot"
+readme = "README.md"
+requires-python = ">=3.12"
+
+dependencies = [
+    "strands-agents>=0.1.0",
+    "google-api-python-client>=2.155.0",
+    "google-auth>=2.36.0",
+    "holidays>=0.40",
+    "httpx>=0.28.0",
+    "pydantic>=2.10.0",
+    "pydantic-settings>=2.6.0",
+    "python-dateutil>=2.9.0",
+    "tenacity>=9.0.0",
+    "pytz>=2024.2",
+]
+
+[project.optional-dependencies]
+dev = [
+    "boto3>=1.35.0",
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "httpx>=0.28.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["app"]
+
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+# Only essential rules: errors, warnings, imports, basic style
+select = ["E", "F", "W", "I", "UP", "B"]
+ignore = [
+    "E501",  # Line too long (handled by formatter)
+    "B008",  # Function call in default argument
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests", "app"]
+python_files = ["test_*.py", "tests.py"]
+addopts = "-v --tb=short"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+warn_return_any = true
+warn_unused_ignores = true

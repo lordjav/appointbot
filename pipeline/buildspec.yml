@@ -1,0 +1,95 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.12
+    commands:
+      # Install uv for fast dependency management
+      - pip install uv
+      - uv venv
+      - source .venv/bin/activate
+      - uv pip install -e .
+
+  pre_build:
+    commands:
+      # Validar variables de entorno requeridas
+      - echo "Validando variables de entorno..."
+      - |
+        MISSING_VARS=""
+        if [ -z "$ENVIRONMENT" ]; then MISSING_VARS="$MISSING_VARS ENVIRONMENT"; fi
+        if [ -z "$META_WHATSAPP_TOKEN" ]; then MISSING_VARS="$MISSING_VARS META_WHATSAPP_TOKEN"; fi
+        if [ -z "$META_APP_SECRET" ]; then MISSING_VARS="$MISSING_VARS META_APP_SECRET"; fi
+        if [ -z "$META_VERIFY_TOKEN" ]; then MISSING_VARS="$MISSING_VARS META_VERIFY_TOKEN"; fi
+        if [ -z "$META_PHONE_NUMBER_ID" ]; then MISSING_VARS="$MISSING_VARS META_PHONE_NUMBER_ID"; fi
+        META_WHATSAPP_API_BASE="${META_WHATSAPP_API_BASE:-https://graph.facebook.com/v18.0}"
+        export META_WHATSAPP_API_BASE
+        
+        if [ -n "$MISSING_VARS" ]; then
+          echo "ERROR: Faltan las siguientes variables de entorno requeridas:$MISSING_VARS"
+          exit 1
+        fi
+
+  build:
+    commands:
+      - echo "Generando requirements.txt para SAM..."
+      - mkdir -p dependencies
+      - uv pip compile pyproject.toml -o dependencies/requirements.txt
+      # Use AWS SAM CLI to build and package the application
+      - echo "Building Serverless application..."
+      - |
+        sam build \
+          --template-file template.yaml \
+          --parameter-overrides \
+            Environment=$ENVIRONMENT \
+            MetaWhatsappToken=$META_WHATSAPP_TOKEN \
+            MetaAppSecret=$META_APP_SECRET \
+            MetaVerifyToken=$META_VERIFY_TOKEN \
+            MetaPhoneNumberId=$META_PHONE_NUMBER_ID \
+            MetaWhatsappApiBase=$META_WHATSAPP_API_BASE
+            GoogleCalendarSubject=${GOOGLE_CALENDAR_SUBJECT:-""}
+      - echo "Packaging application to S3..."
+      - sam package --output-template-file packaged.yaml --resolve-s3
+      
+      # Generar archivo de configuracion de CodePipeline 
+      # (por si usas una accion de CloudFormation Deploy nativa)
+      - |
+        cat <<EOF > template-config.json
+        {
+          "Parameters": {
+            "Environment": "${ENVIRONMENT}",
+            "MetaWhatsappToken": "${META_WHATSAPP_TOKEN}",
+            "MetaAppSecret": "${META_APP_SECRET}",
+            "MetaVerifyToken": "${META_VERIFY_TOKEN}",
+            "MetaPhoneNumberId": "${META_PHONE_NUMBER_ID}",
+            "MetaWhatsappApiBase": "${META_WHATSAPP_API_BASE}"
+            "GoogleCalendarSubject": "${GOOGLE_CALENDAR_SUBJECT:-}"
+          }
+        }
+        EOF
+      - echo "Los artefactos y la plantilla (packaged.yaml) han sido empaquetados correctamente."
+
+  post_build:
+    commands:
+      - echo "Iniciando despliegue de AWS CloudFormation..."
+      - |
+        sam deploy \
+          --template-file packaged.yaml \
+          --stack-name appointbot-demo-${ENVIRONMENT} \
+          --capabilities CAPABILITY_IAM CAPABILITY_AUTO_EXPAND CAPABILITY_NAMED_IAM \
+          --no-fail-on-empty-changeset \
+          --resolve-s3 \
+          --parameter-overrides \
+            Environment=$ENVIRONMENT \
+            MetaWhatsappToken=$META_WHATSAPP_TOKEN \
+            MetaAppSecret=$META_APP_SECRET \
+            MetaVerifyToken=$META_VERIFY_TOKEN \
+            MetaPhoneNumberId=$META_PHONE_NUMBER_ID \
+            MetaWhatsappApiBase=$META_WHATSAPP_API_BASE
+            GoogleCalendarSubject=${GOOGLE_CALENDAR_SUBJECT:-""}
+      - echo "Proceso de CodeBuild ha terminado exitosamente."
+
+artifacts:
+  files:
+    - packaged.yaml
+    - template-config.json

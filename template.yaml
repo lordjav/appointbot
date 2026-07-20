@@ -1,0 +1,205 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: AppointBot demo WhatsApp appointment-booking backend
+
+Parameters:
+  Environment:
+    Type: String
+    Default: production
+    AllowedValues: [production]
+  MetaWhatsappToken:
+    Type: String
+    NoEcho: true
+    Description: "WhatsApp Business API Token"
+  MetaAppSecret:
+    Type: String
+    NoEcho: true
+    Description: "Meta App Secret for webhook signature verification"
+  MetaVerifyToken:
+    Type: String
+    NoEcho: true
+    Description: "Webhook verification token"
+  MetaPhoneNumberId:
+    Type: String
+    Description: "WhatsApp Phone Number ID"
+  MetaWhatsappApiBase:
+    Type: String
+    Default: "https://graph.facebook.com/v18.0"
+    Description: "WhatsApp Graph API base URL"
+  GoogleCalendarSubject:
+    Type: String
+    Default: ""
+    Description: "Workspace user email to impersonate via domain-wide delegation (leave empty for non-Workspace accounts)"
+
+Globals:
+  Function:
+    Timeout: 60
+    MemorySize: 512
+    Environment:
+      Variables:
+        APP_ENV: !Ref Environment
+        CLOUD_PROVIDER: AWS
+        AWS_DYNAMODB_TABLE: !Ref BotTable
+        GOOGLE_CALENDAR_CREDENTIALS: !Ref CalendarCredentialsSecret
+        GOOGLE_CALENDAR_SUBJECT: !Ref GoogleCalendarSubject
+        META_WHATSAPP_TOKEN: !Ref MetaWhatsappToken
+        META_APP_SECRET: !Ref MetaAppSecret
+        META_VERIFY_TOKEN: !Ref MetaVerifyToken
+        META_PHONE_NUMBER_ID: !Ref MetaPhoneNumberId
+        META_WHATSAPP_API_BASE: !Ref MetaWhatsappApiBase
+
+Resources:
+  CalendarCredentialsSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "appointbot-demo/${Environment}/google_calendar_json"
+      Description: "Service account JSON for Google Calendar"
+
+  BotTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub "appointbot-demo-${Environment}"
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  BotDependenciesLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub "appointbot-demo-deps-${Environment}"
+      Description: "Dependencies for AppointBot"
+      ContentUri: dependencies/
+      CompatibleRuntimes:
+        - python3.12
+      RetentionPolicy: Delete
+    Metadata:
+      BuildMethod: python3.12
+
+  BotFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: .
+      Handler: app.infrastructure.aws.lambda_handler.handler
+      Runtime: python3.12
+      Architectures:
+        - x86_64
+      Layers:
+        - !Ref BotDependenciesLayer
+      FunctionUrlConfig:
+        AuthType: NONE
+      Environment:
+        Variables:
+          REMINDER_LAMBDA_ARN: !GetAtt ReminderFunction.Arn
+          SCHEDULER_ROLE_ARN: !GetAtt SchedulerExecutionRole.Arn
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref BotTable
+        - Statement:
+            - Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+                - bedrock:InvokeModelWithResponseStream
+              Resource: "*"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - secretsmanager:GetSecretValue
+              Resource: !Ref CalendarCredentialsSecret
+        - Statement:
+            - Effect: Allow
+              Action:
+                - scheduler:CreateSchedule
+                - scheduler:UpdateSchedule
+                - scheduler:DeleteSchedule
+                - scheduler:GetSchedule
+              Resource:
+                - !Sub "arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/appointbot-demo-reminders-${Environment}/*"
+        - Statement:
+            - Effect: Allow
+              Action:
+                - iam:PassRole
+              Resource: !GetAtt SchedulerExecutionRole.Arn
+              Condition:
+                StringEquals:
+                  iam:PassedToService: scheduler.amazonaws.com
+
+  ReminderScheduleGroup:
+    Type: AWS::Scheduler::ScheduleGroup
+    Properties:
+      Name: !Sub "appointbot-demo-reminders-${Environment}"
+
+  ReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub "appointbot-demo-reminder-${Environment}"
+      CodeUri: .
+      Handler: app.infrastructure.aws.reminder_handler.handler
+      Runtime: python3.12
+      Architectures:
+        - x86_64
+      Timeout: 30
+      MemorySize: 256
+      Layers:
+        - !Ref BotDependenciesLayer
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref BotTable
+
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "appointbot-demo-scheduler-role-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: scheduler.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: InvokeReminderLambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - lambda:InvokeFunction
+                Resource: !GetAtt ReminderFunction.Arn
+
+Outputs:
+  WebhookUrl:
+    Description: "WhatsApp Webhook URL"
+    Value: !GetAtt BotFunctionUrl.FunctionUrl
+  ReminderFunctionArn:
+    Description: "Reminder Lambda ARN"
+    Value: !GetAtt ReminderFunction.Arn
+  SchedulerRoleArn:
+    Description: "Scheduler Execution Role ARN"
+    Value: !GetAtt SchedulerExecutionRole.Arn

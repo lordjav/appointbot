@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars and replace every REPLACE_ME value.
+project_id = "REPLACE_ME"
+billing_account = "REPLACE_ME"
+project_name = "appointbot-demo"
+region = "us-central1"
+
+# Secrets must be supplied from your own accounts. Never commit terraform.tfvars.
+meta_whatsapp_token = "REPLACE_ME"
+meta_verify_token = "REPLACE_ME"
+meta_app_secret = "REPLACE_ME"
+meta_phone_number_id = "REPLACE_ME"
+google_calendar_credentials_json = <<EOF
+REPLACE_ME
+EOF
